@@ -2,8 +2,34 @@
 
 module TemporalTables
   # Writes updated_by onto the row itself with every INSERT and UPDATE, so the
-  # trigger copies it into each history version.
+  # trigger copies it into each history version, and names the writer of an
+  # UPDATE or DELETE that does not set it to the triggers.
   module Whodunnit
+    # Asks the schema cache rather than the history class, which would build
+    # every history class its associations reach.
+    def self.records?(model)
+      TemporalTables.updated_by_proc && model.include?(Whodunnit) && model.column_names.include?('updated_by') &&
+        model.connection_pool.with_connection do |connection|
+          connection.schema_cache.data_source_exists?("#{model.table_name}_h")
+        end
+    end
+
+    # For an UPDATE or DELETE that does not set updated_by itself.
+    def self.writing(model, record = nil, &block)
+      return yield unless records?(model)
+
+      model.connection_pool.with_connection do |connection|
+        connection.with_updated_by(TemporalTables.updated_by_proc.call(record), &block)
+      end
+    end
+
+    # update_column, too
+    def update_columns(attributes)
+      return super unless record_updated_by?
+
+      super(attributes.to_h.stringify_keys.reverse_merge('updated_by' => TemporalTables.updated_by_proc.call(self)))
+    end
+
     private
 
     def _create_record(*)
@@ -25,13 +51,13 @@ module TemporalTables
       super(attribute_names | ['updated_by'], attempted_action)
     end
 
-    # Asks the schema cache rather than the history class, which would build
-    # every history class its associations reach.
+    # The delete trigger writes the writer into the version it closes.
+    def _delete_row
+      Whodunnit.writing(self.class, self) { super }
+    end
+
     def record_updated_by?
-      TemporalTables.updated_by_proc && has_attribute?(:updated_by) &&
-        self.class.connection_pool.with_connection do |connection|
-          connection.schema_cache.data_source_exists?("#{self.class.table_name}_h")
-        end
+      has_attribute?(:updated_by) && Whodunnit.records?(self.class)
     end
   end
 end

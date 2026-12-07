@@ -21,7 +21,7 @@ module TemporalTables
       add_temporal_table table_name, **options
     end
 
-    def add_temporal_table(table_name, **options) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+    def add_temporal_table(table_name, **options) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
       create_table(
         temporal_name(table_name),
         # The live table's key options (id type, default, limit) must not reach history_id.
@@ -32,6 +32,7 @@ module TemporalTables
         t.datetime :eff_to,   null: false, limit: 6, default: TemporalTables::END_OF_TIME
         t.datetime :eff_edited_from, limit: 6
         t.string :eff_edited_column
+        t.column :eff_deleted_by, TemporalTables.updated_by_type if TemporalTables.add_updated_by_field
 
         columns(table_name).each do |c|
           column_options = { limit: c.limit, precision: c.precision, scale: c.scale, array: c.try(:array) }.compact
@@ -205,6 +206,11 @@ module TemporalTables
 
     def drop_temporal_triggers(_table_name)
       raise NotImplementedError, 'drop_temporal_triggers is not implemented'
+    end
+
+    # Only PostgreSQL names the writer to the triggers.
+    def with_updated_by(_updated_by)
+      yield
     end
 
     # Index names max out at 63 characters. If appending _h to the index name would surpass that limit,

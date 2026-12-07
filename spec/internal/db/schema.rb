@@ -39,6 +39,11 @@ ActiveRecord::Schema.define do
     t.string :updated_by
   end
 
+  create_table :spellbook_authors, temporal: true, force: true do |t|
+    t.belongs_to :spellbook
+    t.belongs_to :person
+  end
+
   create_table :warts, temporal: true, force: true do |t|
     t.belongs_to :person
   end

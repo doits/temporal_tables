@@ -204,7 +204,7 @@ describe 'PostgreSQL triggers' do # rubocop:disable RSpec/DescribeClass
     it 'keeps the version of a writer when an update names none' do
       Current.user = 'Nanny Ogg'
       familiar.update!(name: 'Greebo the Second')
-      familiar.update_columns(name: 'Greebo the Third')
+      connection.execute "update familiars set name = 'Greebo the Third'"
 
       expect(versions(:name, :updated_by)).to eq(
         [['Greebo', nil], ['Greebo the Second', 'Nanny Ogg'], ['Greebo the Third', nil]]
@@ -475,6 +475,46 @@ describe 'PostgreSQL triggers' do # rubocop:disable RSpec/DescribeClass
       expect(connection.select_values('select size from cauldrons_h order by history_id')).to eq([1, 2, 3])
     ensure
       connection.drop_table :cauldrons
+    end
+  end
+
+  describe 'the writer Rails names' do
+    around do |example|
+      TemporalTables.add_updated_by_field(:integer) { Current.user }
+      connection.create_table(:cauldrons, temporal: true) { |t| t.integer :size }
+      example.run
+    ensure
+      TemporalTables.add_updated_by_field(:string) { Current.user }
+      connection.drop_table :cauldrons, if_exists: true
+    end
+
+    before { connection.execute 'insert into cauldrons (size) values (1)' }
+
+    def as_writer(sql)
+      ActiveRecord::Base.transaction do
+        connection.execute "select set_config('temporal_tables.updated_by', '42', true)"
+        connection.execute sql
+      end
+    end
+
+    it 'goes into updated_by in its type' do
+      as_writer 'update cauldrons set size = 2'
+
+      expect(connection.select_value('select updated_by from cauldrons')).to eq(42)
+    end
+
+    it 'goes into eff_deleted_by in its type' do
+      as_writer 'delete from cauldrons'
+
+      expect(connection.select_value('select eff_deleted_by from cauldrons_h')).to eq(42)
+    end
+
+    it 'leaves a delete closing the version where the history table has no eff_deleted_by' do
+      connection.remove_column :cauldrons_h, :eff_deleted_by
+      connection.create_temporal_triggers :cauldrons, 'id'
+      as_writer 'delete from cauldrons'
+
+      expect(connection.select_value("select eff_to < '#{TemporalTables::END_OF_TIME}' from cauldrons_h")).to be(true)
     end
   end
 end

@@ -15,6 +15,9 @@ module TemporalTables
       # a touch bumps lock_version too, any other update changes something else
       TOUCH_COLUMNS = %w[updated_at updated_by lock_version].freeze
 
+      # see with_updated_by
+      WRITER = "nullif(current_setting('temporal_tables.updated_by', true), '')"
+
       def create_temporal_triggers(table_name, primary_key) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
         table = quote_table_name(table_name)
         history = quote_table_name(temporal_name(table_name))
@@ -22,7 +25,10 @@ module TemporalTables
         all_columns = columns(table_name)
         # A history column that is itself generated (older add_column made those)
         # computes its own value and is left out.
-        generated_in_history = columns(temporal_name(table_name)).select { |c| c.try(:virtual?) }.map(&:name)
+        history_columns = columns(temporal_name(table_name))
+        generated_in_history = history_columns.select { |c| c.try(:virtual?) }.map(&:name)
+        # history tables from before this column record no deleter
+        deleted_by = history_columns.find { |c| c.name == 'eff_deleted_by' }
         column_names = all_columns.map(&:name).sort - generated_in_history
         values = column_names.map do |name|
           # new carries no value of a virtual (not stored) column, the row in the
@@ -132,6 +138,7 @@ module TemporalTables
               cur_time := now() at time zone 'utc';
 
               update #{history} set eff_to = cur_time
+                #{", eff_deleted_by = #{WRITER}::#{deleted_by.sql_type}" if deleted_by}
               where #{key} = old.#{key}
                 and eff_to = '#{TemporalTables::END_OF_TIME}';
 
@@ -207,11 +214,11 @@ module TemporalTables
         { detect: detect, coalesce: coalesce }
       end
 
-      # An UPDATE that does not set updated_by itself - update_columns,
-      # update_all, a counter cache, raw SQL - stores nil rather than keeping
-      # the previous writer's. Only an "update of" trigger sees which columns a
-      # statement sets, so it marks the row for the one firing after it, in
-      # name order.
+      # An UPDATE that does not set updated_by itself - update_all, a counter
+      # cache, raw SQL - stores the writer Rails named for it, else nil, rather
+      # than keeping the previous writer's. Only an "update of" trigger sees
+      # which columns a statement sets, so it marks the row for the one firing
+      # after it, in name order.
       def create_updated_by_triggers(table_name, primary_key) # rubocop:disable Metrics/MethodLength
         table = quote_table_name(table_name)
         key = quote_column_name(primary_key)
@@ -231,7 +238,7 @@ module TemporalTables
           create or replace function #{temporal_function(table_name, 'bu_reset')}() returns trigger as $function$
             begin
               if current_setting('temporal_tables.updated_by_set', true) is distinct from new.#{key}::text then
-                new.updated_by := null;
+                new.updated_by := #{WRITER};
               end if;
               perform set_config('temporal_tables.updated_by_set', '', true);
               return new;
@@ -248,6 +255,26 @@ module TemporalTables
         %w[bu_mark bu_reset].each do |name|
           execute "drop trigger if exists #{temporal_trigger(table_name, name)} on #{quote_table_name(table_name)}"
           execute "drop function if exists #{temporal_function(table_name, name)}()"
+        end
+      end
+
+      # Names the writer of the UPDATE or DELETE the block runs to the triggers.
+      # The setting would last until the end of the transaction, so it is
+      # cleared right after, also when the block raises before its statement.
+      # Only a failed statement leaves it: PostgreSQL then takes no other
+      # before the rollback, which clears it.
+      def with_updated_by(updated_by) # rubocop:disable Metrics/MethodLength
+        return yield if updated_by.nil?
+
+        clear = "select set_config('temporal_tables.updated_by', '', true)"
+        transaction do
+          execute "select set_config('temporal_tables.updated_by', #{quote(updated_by.to_s)}, true)"
+          yield.tap { execute clear }
+        rescue ActiveRecord::StatementInvalid
+          raise
+        rescue StandardError
+          execute clear
+          raise
         end
       end
 

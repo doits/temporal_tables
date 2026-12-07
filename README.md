@@ -52,11 +52,12 @@ Every write to people also writes people_h, so a migration that locks or rewrite
 
 ### Upgrading existing history tables
 
-History tables created by older versions of the gem lack the `history_id` primary key and the columns `coalesce_columns` needs, may carry `NOT NULL` and defaults on their columns, and run older triggers, which leave generated columns null. Per table, ideally one transaction each:
+History tables created by older versions of the gem lack the `history_id` primary key, the columns `coalesce_columns` needs and `eff_deleted_by`, may carry `NOT NULL` and defaults on their columns, and run older triggers, which leave generated columns null. Per table, ideally one transaction each:
 ``` ruby
 add_column :people_h, :history_id, :primary_key, if_not_exists: true # rewrites people_h
 add_column :people_h, :eff_edited_from, :datetime, limit: 6, if_not_exists: true
 add_column :people_h, :eff_edited_column, :string, if_not_exists: true
+add_column :people_h, :eff_deleted_by, TemporalTables.updated_by_type, if_not_exists: true # with add_updated_by_field
 connection.columns(:people_h).each do |column|
   next if %w[history_id eff_from eff_to eff_edited_from eff_edited_column].include?(column.name) || column.virtual?
 
@@ -177,7 +178,7 @@ Write no version for an update that changes nothing but `updated_at`, `updated_b
 TemporalTables.skip_touch_versions = false
 ```
 
-Besides `updated_at`, `updated_by` and `lock_version`, count further columns as touch columns, such as a render cache or a last-activity stamp written along with an edit (PostgreSQL only, default = none). Generated columns count as such, too. An update changing nothing but touch columns writes no version unless `skip_touch_versions` is off, so the open version keeps their old values, unless it began in the same transaction; coalescing never counts them as a change. A bare name applies to every table that has the column, `table.column` to that table; an entry a table lacks is skipped. It takes effect once `create_temporal_triggers` runs for a table again. An `update_column` of a touch column leaves the row's `updated_by` null while its version names the editor.
+Besides `updated_at`, `updated_by` and `lock_version`, count further columns as touch columns, such as a render cache or a last-activity stamp written along with an edit (PostgreSQL only, default = none). Generated columns count as such, too. An update changing nothing but touch columns writes no version unless `skip_touch_versions` is off, so the open version keeps their old values, unless it began in the same transaction; coalescing never counts them as a change. A bare name applies to every table that has the column, `table.column` to that table; an entry a table lacks is skipped. It takes effect once `create_temporal_triggers` runs for a table again.
 ``` ruby
 TemporalTables.touch_columns = %w[tasks.last_activity_at tasks.description_rendered]
 ```
@@ -200,7 +201,9 @@ Add an `updated_by` column to all temporal tables to track who made any changes,
 TemporalTables.add_updated_by_field(:integer) { User.current_user&.id }
 ```
 
-The value is filled in by `TemporalTables::Whodunnit`, which has to be included in the models (or `ApplicationRecord`). On every model with an `updated_by` column and a history table it writes the block's result onto the row itself with every INSERT and UPDATE, `touch` included, so each history version carries whoever wrote it, `nil` where the block returns `nil`. A save that changes nothing writes nothing. `updated_by` therefore shows up in `saved_changes`. On PostgreSQL an UPDATE that does not set `updated_by` itself — `update_columns`, `update_all`, counter caches, raw SQL — stores `nil` instead of the previous writer: two `<table>_bu_mark` / `<table>_bu_reset` triggers clear it. A version begun in the same transaction keeps its writer when such an UPDATE goes into it. Tables that exist already get them once `create_temporal_triggers` runs for them again (see Upgrading above). On MySQL such an UPDATE keeps the previous value. As a `touch` writes no version on PostgreSQL, the row may name a later writer than its current version does.
+The value is filled in by `TemporalTables::Whodunnit`, which has to be included in the models (or `ApplicationRecord`). On every model with an `updated_by` column and a history table it writes the block's result onto the row itself with every INSERT and UPDATE, `touch` and `update_columns` included, so each history version carries whoever wrote it, `nil` where the block returns `nil`. A save that changes nothing writes nothing. `updated_by` therefore shows up in `saved_changes`. As a `touch` writes no version on PostgreSQL, the row may name a later writer than its current version does.
+
+On PostgreSQL, `update_all` and `delete_all` of a relation and the DELETE of `destroy` and `delete` put the block's result into the transaction-local setting `temporal_tables.updated_by` for their statement alone. `update_counters`, counter caches, `touch_all`, `delete_by`, `dependent: :delete_all` and `:nullify` and the join rows a `has_many :through` removes run through them, too. For a relation the block gets `nil` instead of a record. An UPDATE that does not set `updated_by` itself stores that writer instead of the previous one, and raw SQL stores `nil`: two `<table>_bu_mark` / `<table>_bu_reset` triggers set it. A version begun in the same transaction keeps its writer when an UPDATE storing `nil` goes into it. A DELETE writes the writer into the `eff_deleted_by` of the version it closes, a column of the `updated_by` type in the history table; a row an `ON DELETE CASCADE` removes takes the writer of its parent's DELETE. Tables that exist already get both once `create_temporal_triggers` runs for them again, after adding `eff_deleted_by` (see Upgrading above). On MySQL an UPDATE that does not set `updated_by` keeps the previous value, and no deleter is recorded.
 
 ## Development
 
