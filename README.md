@@ -59,7 +59,7 @@ add_column :people_h, :eff_edited_from, :datetime, limit: 6, if_not_exists: true
 add_column :people_h, :eff_edited_column, :string, if_not_exists: true
 add_column :people_h, :eff_deleted_by, TemporalTables.updated_by_type, if_not_exists: true # with add_updated_by_field
 connection.columns(:people_h).each do |column|
-  next if %w[history_id eff_from eff_to eff_edited_from eff_edited_column].include?(column.name) || column.virtual?
+  next if %w[history_id eff_from eff_to eff_edited_from eff_edited_column eff_deleted_by].include?(column.name) || column.virtual?
 
   change_column_null :people_h, column.name, true
   change_column_default :people_h, column.name, nil
@@ -196,14 +196,14 @@ TemporalTables.coalesce_columns = %w[translations tasks.title tasks.description]
 
 On PostgreSQL, an update of a row whose open version began in the same transaction goes into that version, which would otherwise last no time.
 
-Add an `updated_by` column to all temporal tables to track who made any changes, which is quite useful for auditing.  Defaults to a :string field.  The block is called when records are saved to determine the value to place within the `updated_by` field.  `updated_by` fields are only auto-created if this is configured.
+Add an `updated_by` column to all temporal tables to track who made any changes, which is quite useful for auditing.  Defaults to a :string field.  The block is called when rows are written or deleted to determine the value to place within the `updated_by` field.  `updated_by` fields are only auto-created if this is configured.
 ``` ruby
 TemporalTables.add_updated_by_field(:integer) { User.current_user&.id }
 ```
 
-The value is filled in by `TemporalTables::Whodunnit`, which has to be included in the models (or `ApplicationRecord`). On every model with an `updated_by` column and a history table it writes the block's result onto the row itself with every INSERT and UPDATE, `touch` and `update_columns` included, so each history version carries whoever wrote it, `nil` where the block returns `nil`. A save that changes nothing writes nothing. `updated_by` therefore shows up in `saved_changes`. As a `touch` writes no version on PostgreSQL, the row may name a later writer than its current version does.
+The value is filled in by `TemporalTables::Whodunnit`, which has to be included in the models (or `ApplicationRecord`). On every model with an `updated_by` column and a history table it writes the block's result onto the row itself with every save, `touch` included, so each history version carries whoever wrote it, `nil` where the block returns `nil`. A save that changes nothing writes nothing. `updated_by` therefore shows up in `saved_changes`. As an update changing only touch columns writes no version on PostgreSQL, the row may name a later writer than its current version does.
 
-On PostgreSQL, `update_all` and `delete_all` of a relation and the DELETE of `destroy` and `delete` put the block's result into the transaction-local setting `temporal_tables.updated_by` for their statement alone. `update_counters`, counter caches, `touch_all`, `delete_by`, `dependent: :delete_all` and `:nullify` and the join rows a `has_many :through` removes run through them, too. For a relation the block gets `nil` instead of a record. An UPDATE that does not set `updated_by` itself stores that writer instead of the previous one, and raw SQL stores `nil`: two `<table>_bu_mark` / `<table>_bu_reset` triggers set it. A version begun in the same transaction keeps its writer when an UPDATE storing `nil` goes into it. A DELETE writes the writer into the `eff_deleted_by` of the version it closes, a column of the `updated_by` type in the history table; a row an `ON DELETE CASCADE` removes takes the writer of its parent's DELETE. Tables that exist already get both once `create_temporal_triggers` runs for them again, after adding `eff_deleted_by` (see Upgrading above). On MySQL an UPDATE that does not set `updated_by` keeps the previous value, and no deleter is recorded.
+On PostgreSQL, `update_columns` of a record, `update_all` and `delete_all` of a relation and the DELETE of `destroy` and `delete` put the block's result, cast as a save casts it, into the transaction-local setting `temporal_tables.updated_by` for their statement alone. `update_column`, `update_counters`, counter caches, `touch_all`, `delete_by`, `dependent: :delete_all` and `:nullify` and the join rows a `has_many :through` removes run through them, too. For a relation the block gets `nil` instead of a record. An UPDATE that does not set `updated_by` itself stores that writer instead of the previous one: two `<table>_bu_mark` / `<table>_bu_reset` triggers set it. A version begun in the same transaction keeps its writer when an UPDATE storing `nil` goes into it. A DELETE writes the writer into the `eff_deleted_by` of the version it closes, a column of the `updated_by` type in the history table; a row an `ON DELETE CASCADE` removes takes the writer of its parent's DELETE. Raw SQL, `upsert_all` and the join rows of a `has_and_belongs_to_many` record `nil`. Tables that exist already get both once `create_temporal_triggers` runs for them again, after adding `eff_deleted_by` (see Upgrading above). On MySQL an UPDATE that does not set `updated_by` keeps the previous value, and no deleter is recorded.
 
 ## Development
 

@@ -478,7 +478,7 @@ describe 'PostgreSQL triggers' do # rubocop:disable RSpec/DescribeClass
     end
   end
 
-  describe 'the writer Rails names' do
+  describe 'the writer set for a statement' do
     around do |example|
       TemporalTables.add_updated_by_field(:integer) { Current.user }
       connection.create_table(:cauldrons, temporal: true) { |t| t.integer :size }
@@ -505,6 +505,17 @@ describe 'PostgreSQL triggers' do # rubocop:disable RSpec/DescribeClass
 
     it 'goes into eff_deleted_by in its type' do
       as_writer 'delete from cauldrons'
+
+      expect(connection.select_value('select eff_deleted_by from cauldrons_h')).to eq(42)
+    end
+
+    it 'is cast by Rails as a save casts it' do
+      cauldron = Class.new(ActiveRecord::Base) do
+        self.table_name = 'cauldrons'
+        include TemporalTables::Whodunnit
+      end
+      Current.user = 42.0
+      cauldron.delete_all
 
       expect(connection.select_value('select eff_deleted_by from cauldrons_h')).to eq(42)
     end

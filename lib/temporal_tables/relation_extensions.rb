@@ -69,9 +69,9 @@ module TemporalTables
       table_name =~ /_h$/i && at_value
     end
 
-    # update_counters, counter caches, touch_all, delete_by, dependent:
-    # :delete_all and :nullify, and the join rows a has_many :through removes
-    # run through these two, too.
+    # update_counters, counter caches, touch_all, delete_by, has_many's
+    # dependent: :delete_all and :nullify, and the join rows a has_many
+    # :through removes run through these two, too.
     def update_all(updates)
       Whodunnit.writing(klass) { super }
     end

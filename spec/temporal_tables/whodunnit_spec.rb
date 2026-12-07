@@ -50,11 +50,10 @@ describe TemporalTables::Whodunnit do
       ActiveRecord::Base.connection.execute "update familiars set name = 'You Bastard' where id = #{you.id}"
     end
 
-    it 'names the writer of update_columns, on the record too' do
+    it 'names the writer of update_columns' do
       Current.user = 'Magrat'
       greebo.update_columns(name: 'Greebo the Second')
 
-      expect(greebo.updated_by).to eq('Magrat')
       expect(writers).to eq([['Greebo the Second', 'Magrat'], %w[You Agatha]])
     end
 
