@@ -134,6 +134,44 @@ describe TemporalTables::TemporalAdapter do
     end
   end
 
+  describe 'the updated_by column' do
+    def writers
+      connection.select_values('select updated_by from spells_h order by eff_from')
+    end
+
+    it 'changes its type and still names the writer' do
+      connection.change_column :spells, :updated_by, :text
+
+      connection.execute "insert into spells (name, updated_by) values ('Lumos', 'Harry')"
+      connection.execute "update spells set name = 'Nox', updated_by = 'Ron'"
+      connection.execute "update spells set name = 'Lumos'"
+
+      expect(connection.columns(:spells_h).find { |c| c.name == 'updated_by' }.type).to eq(:text)
+      # only PostgreSQL resets the writer of an update that names none
+      expect(writers).to eq(['Harry', 'Ron', postgres ? nil : 'Ron'])
+    end
+
+    it 'goes away, history and all' do
+      connection.remove_column :spells, :updated_by
+
+      connection.execute "insert into spells (name) values ('Lumos')"
+      connection.execute "update spells set name = 'Nox'"
+
+      expect(connection.select_values('select name from spells_h order by eff_from')).to eq(%w[Lumos Nox])
+      expect(connection.column_exists?(:spells_h, :updated_by)).to be(false)
+    end
+
+    it 'goes away together with other columns' do
+      connection.add_column :spells, :power, :integer
+      connection.remove_columns :spells, :power, :updated_by
+
+      connection.execute "insert into spells (name) values ('Lumos')"
+
+      expect(connection.columns(:spells_h).map(&:name)).not_to include('power', 'updated_by')
+      expect(connection.select_values('select name from spells_h')).to eq(%w[Lumos])
+    end
+  end
+
   describe 'a generated column' do
     def double_powers(table)
       connection.select_values("select double_power from #{table}_h order by eff_from, eff_to").map(&:to_i)

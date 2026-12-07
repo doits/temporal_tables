@@ -120,27 +120,33 @@ module TemporalTables
     end
 
     def remove_columns(table_name, *column_names, **options)
+      temporal = table_exists?(temporal_name(table_name))
+      drop_updated_by_triggers table_name if temporal
       super(table_name, *column_names, **options)
 
-      return unless table_exists?(temporal_name(table_name))
+      return unless temporal
 
       super temporal_name(table_name), *column_names, **options
       create_temporal_triggers table_name, original_primary_key(table_name)
     end
 
     def remove_column(table_name, column_name, type = nil, **options)
+      temporal = table_exists?(temporal_name(table_name))
+      drop_updated_by_triggers table_name if temporal
       super(table_name, column_name, type, **options)
 
-      return unless table_exists?(temporal_name(table_name))
+      return unless temporal
 
       super temporal_name(table_name), column_name, type, **options
       create_temporal_triggers table_name, original_primary_key(table_name)
     end
 
     def change_column(table_name, column_name, type, **options)
+      temporal = table_exists?(temporal_name(table_name))
+      drop_updated_by_triggers table_name if temporal
       super(table_name, column_name, type, **options)
 
-      return unless table_exists?(temporal_name(table_name))
+      return unless temporal
 
       super temporal_name(table_name), column_name, type, **options.except(:null, :default)
       # replaced functions drop the plans PostgreSQL cached with the old type
@@ -212,6 +218,10 @@ module TemporalTables
     def with_updated_by(_updated_by)
       yield
     end
+
+    # Only PostgreSQL has triggers on the updated_by column, which refuse its
+    # removal and type change; create_temporal_triggers makes them anew.
+    def drop_updated_by_triggers(_table_name); end
 
     # Index names max out at 63 characters. If appending _h to the index name would surpass that limit,
     # we can trim the index name and append a deterministically generated 5 character hash as well as _h.
