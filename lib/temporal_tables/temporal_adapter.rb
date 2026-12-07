@@ -141,7 +141,7 @@ module TemporalTables
       create_temporal_triggers table_name, original_primary_key(table_name)
     end
 
-    def change_column(table_name, column_name, type, **options)
+    def change_column(table_name, column_name, type, **options) # rubocop:disable Metrics/MethodLength
       temporal = table_exists?(temporal_name(table_name))
       drop_updated_by_triggers table_name if temporal
       super(table_name, column_name, type, **options)
@@ -149,6 +149,12 @@ module TemporalTables
       return unless temporal
 
       super temporal_name(table_name), column_name, type, **options.except(:null, :default)
+      if column_name.to_s == 'updated_by' && column_exists?(temporal_name(table_name), :eff_deleted_by)
+        deleted_by_options = options.except(:null, :default, :using)
+        # a using expression names updated_by
+        deleted_by_options[:cast_as] = type if options[:using]
+        super temporal_name(table_name), :eff_deleted_by, type, **deleted_by_options
+      end
       # replaced functions drop the plans PostgreSQL cached with the old type
       create_temporal_triggers table_name, original_primary_key(table_name)
     end
@@ -219,8 +225,8 @@ module TemporalTables
       yield
     end
 
-    # Only PostgreSQL has triggers on the updated_by column, which refuse its
-    # removal and type change; create_temporal_triggers makes them anew.
+    # Only PostgreSQL has a trigger on the updated_by column, which refuses its
+    # removal and type change; create_temporal_triggers makes it anew.
     def drop_updated_by_triggers(_table_name); end
 
     # Index names max out at 63 characters. If appending _h to the index name would surpass that limit,

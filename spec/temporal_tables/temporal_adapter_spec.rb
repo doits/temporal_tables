@@ -139,6 +139,10 @@ describe TemporalTables::TemporalAdapter do
       connection.select_values('select updated_by from spells_h order by eff_from')
     end
 
+    def history_types
+      %w[updated_by eff_deleted_by].map { |name| connection.columns(:spells_h).find { |c| c.name == name }.type }
+    end
+
     it 'changes its type and still names the writer' do
       connection.change_column :spells, :updated_by, :text
 
@@ -146,12 +150,27 @@ describe TemporalTables::TemporalAdapter do
       connection.execute "update spells set name = 'Nox', updated_by = 'Ron'"
       connection.execute "update spells set name = 'Lumos'"
 
-      expect(connection.columns(:spells_h).find { |c| c.name == 'updated_by' }.type).to eq(:text)
+      expect(history_types).to eq(%i[text text])
       # only PostgreSQL resets the writer of an update that names none
       expect(writers).to eq(['Harry', 'Ron', postgres ? nil : 'Ron'])
     end
 
-    it 'goes away, history and all' do
+    it 'changes its type with a cast that names it, the deleter too' do
+      skip 'PostgreSQL only' unless postgres
+
+      connection.execute "insert into spells (name, updated_by) values ('Lumos', '7')"
+      connection.transaction do
+        connection.execute "select set_config('temporal_tables.updated_by', '8', true)"
+        connection.execute 'delete from spells'
+      end
+
+      connection.change_column :spells, :updated_by, :integer, using: 'updated_by::integer'
+
+      expect(history_types).to eq(%i[integer integer])
+      expect(connection.select_rows('select updated_by, eff_deleted_by from spells_h')).to eq([[7, 8]])
+    end
+
+    it 'goes away from the live and the history table' do
       connection.remove_column :spells, :updated_by
 
       connection.execute "insert into spells (name) values ('Lumos')"
